@@ -95,7 +95,7 @@ func run(ctx context.Context, args []string) error {
 		}
 		return nil
 	}
-	return serve(ctx, c, api.Handler())
+	return serve(ctx, c, observe(api.Handler(), pool, slog.Default()))
 }
 
 func check(ctx context.Context, c config.Config) error {

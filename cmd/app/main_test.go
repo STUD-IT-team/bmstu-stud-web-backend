@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,5 +32,22 @@ func TestOccupiedPortIsFatal(t *testing.T) {
 func TestUnknownCommand(t *testing.T) {
 	if err := run(context.Background(), []string{"migrate"}); err == nil {
 		t.Fatal("unexpected success")
+	}
+}
+
+func TestObserveRedactsInput(t *testing.T) {
+	var out bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&out, nil))
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /members/search/{name}", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Request-ID", "trace")
+		w.WriteHeader(http.StatusForbidden)
+	})
+	r := httptest.NewRequest("GET", "/members/search/private-name?q=private-query", nil)
+	r.Header.Set("Authorization", "private-token")
+	observe(mux, nil, log).ServeHTTP(httptest.NewRecorder(), r)
+	s := out.String()
+	if strings.Contains(s, "private-") || !strings.Contains(s, "trace") || !strings.Contains(s, "403") || !strings.Contains(s, "{name}") {
+		t.Fatal("unsafe or incomplete log")
 	}
 }
