@@ -1,0 +1,14 @@
+*
+!db.py
+!objects.py
+!transfer.py
+!test_transfer.py
+!README.md
+!Dockerfile
+!requirements.txt
+!settings.example
+!.dockerignore
+!.gitignore
+!rehearsal.sh
+!rehearsal-s3.sh
+!fixture.sql

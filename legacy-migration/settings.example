@@ -1,0 +1,30 @@
+# Use a private file outside the repository. No passwords in this file.
+SOURCE_PGHOST=old-db.example.test
+SOURCE_PGPORT=5432
+SOURCE_PGDATABASE=stud
+SOURCE_PGUSER=transfer_readonly
+SOURCE_PGPASSFILE=/run/keys/source.pgpass
+SOURCE_PGSSLROOTCERT=/run/keys/source-ca.pem
+TARGET_PGHOST=new-db.example.test
+TARGET_PGPORT=5432
+TARGET_PGDATABASE=stud
+TARGET_PGUSER=stud_owner
+TARGET_PGPASSFILE=/run/keys/target.pgpass
+TARGET_PGSSLROOTCERT=/run/keys/target-ca.pem
+
+IMAGE_BUCKET=images
+VIDEO_BUCKET=videos
+DOCUMENT_BUCKET=documents
+SOURCE_S3_URL=https://old-s3.example.test:9000
+SOURCE_S3_CA=/run/keys/source-ca.pem
+SOURCE_S3_REGION=us-east-1
+SOURCE_S3_ACCESS_KEY_FILE=/run/keys/source-access
+SOURCE_S3_SECRET_KEY_FILE=/run/keys/source-secret
+TARGET_S3_URL=https://new-s3.example.test:8333
+TARGET_S3_CA=/run/keys/target-ca.pem
+TARGET_S3_REGION=us-east-1
+TARGET_S3_ACCESS_KEY_FILE=/run/keys/target-access
+TARGET_S3_SECRET_KEY_FILE=/run/keys/target-secret
+
+# One destination at a time. In the S3 window replace this with https://new-s3.example.test:8333
+ALLOWED_TARGET=new-db.example.test:5432/stud
