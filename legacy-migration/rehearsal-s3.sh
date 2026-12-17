@@ -2,14 +2,15 @@
 # Two disposable TLS S3 endpoints, no host ports or real credentials.
 set -eu
 cd "$(dirname "$0")"
-tag="stud-objects-$(openssl rand -hex 5)"
+image="stud-rewrite-transfer:local"
+docker build -q -t "$image" .
+random_hex() { docker run --rm --network none --entrypoint openssl "$image" rand -hex "$1"; }
+tag="stud-objects-$(random_hex 5)"
 src="$tag-source"
 dst="$tag-target"
 client="$tag-client"
-image="stud-rewrite-transfer:local"
-key=$(openssl rand -hex 10)
-secret=$(openssl rand -hex 24)
-tmp=$(mktemp -d)
+key=$(random_hex 10)
+secret=$(random_hex 24)
 cleanup() {
   if [ "$?" -ne 0 ]; then
     for name in "$src" "$dst"; do
@@ -18,18 +19,16 @@ cleanup() {
   fi
   docker rm -fv "$client" "$src" "$dst" >/dev/null 2>&1 || true
   docker network rm "$tag" >/dev/null 2>&1 || true
-  rm -f "$tmp/public.crt" "$tmp/private.key" "$tmp/s3.json"
-  rmdir "$tmp"
 }
-docker build -q -t "$image" .
 docker network create --internal "$tag" >/dev/null
 trap cleanup EXIT
 trap 'exit 1' INT TERM
-umask 077
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=source' \
-  -addext 'subjectAltName=DNS:source,DNS:target' -keyout "$tmp/private.key" -out "$tmp/public.crt" 2>/dev/null
+docker run -d --name "$client" --network "$tag" --entrypoint sleep "$image" infinity >/dev/null
+docker exec "$client" mkdir -m 700 /tmp/certs
+docker exec "$client" openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=source' \
+  -addext 'subjectAltName=DNS:source,DNS:target' -keyout /tmp/certs/private.key -out /tmp/certs/public.crt 2>/dev/null
 printf '{"identities":[{"name":"test","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List"]}]}' \
-  "$key" "$secret" > "$tmp/s3.json"
+  "$key" "$secret" | docker exec -i "$client" sh -c 'umask 077; cat >/tmp/certs/s3.json'
 start_s3() {
   docker create --name "$tag-$1" --network "$tag" --network-alias "$1" \
     --entrypoint weed chrislusf/seaweedfs:4.57 server -ip="$1" -ip.bind=0.0.0.0 \
@@ -45,11 +44,10 @@ else
 fi
 start_s3 target 8333
 for server in "$src" "$dst"; do
-  docker cp "$tmp" "$server:/certs"
+  docker cp "$client:/tmp/certs" - | docker cp - "$server:/"
   docker start "$server" >/dev/null
 done
-docker run -d --name "$client" --network "$tag" --entrypoint sleep "$image" infinity >/dev/null
-docker exec -i "$client" sh -c 'cat >/tmp/root.crt' < "$tmp/public.crt"
+docker exec "$client" cp /tmp/certs/public.crt /tmp/root.crt
 printf '%s' "$key" | docker exec -i "$client" sh -c 'umask 077; cat >/tmp/key'
 printf '%s' "$secret" | docker exec -i "$client" sh -c 'umask 077; cat >/tmp/secret'
 docker exec -i "$client" python - <<'PY'

@@ -97,8 +97,15 @@ class Database:
     def snapshot(self):
         tables = self.tables()
         required = {"member", "mediafile", "club", "club_org", "default_media", "event",
-                    "feed", "document", "main_video", "goose_db_version"}
+                    "feed", "document", "main_video", "goose_db_version", "category",
+                    "encounter", "club_role", "club_photo", "event_member", "event_member_role"}
         require(required <= set(tables), "missing tables or Goose history")
+        versions = self.rows("""SELECT DISTINCT ON (version_id) version_id,is_applied
+                                FROM public.goose_db_version ORDER BY version_id,id DESC""")
+        applied = {v["version_id"] for v in versions if v["is_applied"] and v["version_id"] > 0}
+        require(applied in (set(range(1,8)), set(range(1,9))), "expected Goose 001-007 or 001-008")
+        for table in ("app_session", "upload_reservation"):
+            require((table in tables) == (8 in applied), "incomplete application schema")
         schema = self.rows("""
             SELECT table_name,column_name,ordinal_position,udt_name,is_nullable,column_default
             FROM information_schema.columns WHERE table_schema='public'
@@ -158,12 +165,16 @@ class Database:
              (SELECT count(*) FROM public.club WHERE parent_id IS NULL) AS parent_null,
              (SELECT count(*) FROM public.club WHERE parent_id=0) AS parent_zero,
              (SELECT count(*) FROM public.event WHERE club_id<>0 OR main_org<>created_by) AS linked_events,
-             (SELECT count(*) FROM public.member WHERE is_admin) AS admins,
+             (SELECT count(*) FROM public.member WHERE is_admin AND id>0) AS admins,
+             (SELECT count(*) FROM public.default_media d JOIN public.mediafile i ON d.media_id=i.id
+              WHERE i.id>0 AND i.key<>'') AS valid_defaults,
              (SELECT count(*)-count(DISTINCT login) FROM public.member) AS duplicate_logins,
              (SELECT count(*) FROM public.member WHERE octet_length(hash_password)<>60) AS unusual_hashes,
              (SELECT count(*) FROM public.main_video WHERE current IS NULL) AS null_current
         """)[0]
         require(not stats["duplicate_logins"], "duplicate login")
+        stats["pending_uploads"] = data.get("upload_reservation", {}).get("count", 0)
+        stats["sessions"] = data.get("app_session", {}).get("count", 0)
         return dict(tables=data, sequences=sequences, columns=schema, constraints=constraints,
                     indexes=self.rows("""SELECT indexname,indexdef FROM pg_indexes
                             WHERE schemaname='public' ORDER BY indexname COLLATE "C" """),

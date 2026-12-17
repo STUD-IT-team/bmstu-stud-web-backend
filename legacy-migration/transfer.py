@@ -67,11 +67,16 @@ def database(args, source, work):
 
 
 def storage(args, source, work):
+    pending = 0
+    if "upload_reservation" in source.tables():
+        pending = source.query("SELECT count(*) FROM public.upload_reservation")[0]
     rows = objects.manifest(source)
     _, stats, errors, conflicts = objects.index(rows)
     path = work / "manifest.json"
     write_json(path, dict(source=source.identity, rows=rows, invalid=errors, conflicts=conflicts))
-    summary = dict(stats, manifest_sha256=digest(path))
+    summary = dict(stats, manifest_sha256=digest(path), pending_uploads=pending)
+    if pending and args.step == "copy-objects" and not args.dry_run:
+        require(args.reviewed_pending == pending, "review outstanding upload reservations before copy")
     if args.step == "manifest" or errors or conflicts:
         return summary, not errors and not conflicts
     src, dst = objects.endpoint("SOURCE"), objects.endpoint("TARGET")
@@ -85,15 +90,21 @@ def storage(args, source, work):
     summary.update(objects.reconcile(rows, buckets, objects.client("SOURCE"), objects.client("TARGET"),
                                      work / "objects.json", copy=copy and not args.dry_run))
     require(rows == objects.manifest(source), "manifest changed, repeat verification")
-    return summary, objects.passed(summary)
+    ok = objects.passed(summary) and (not pending or args.reviewed_pending == pending)
+    if args.step == "cutover-check" and ok:
+        require(args.frozen, "confirm no writers using --frozen")
+        summary["public_verified"] = objects.check_public(json.loads((work / "objects.json").read_text()))
+        require(rows == objects.manifest(source), "manifest changed during ingress checks")
+    return summary, ok
 
 
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("step", choices=("preflight", "export-db", "restore-db", "verify-db",
-                                         "manifest", "copy-objects", "verify-objects"))
+                                         "manifest", "copy-objects", "verify-objects", "cutover-check"))
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--confirm")
+    parser.add_argument("--reviewed-pending", type=int, help="number of outstanding reservations reviewed under freeze")
     parser.add_argument("--frozen", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="no dump or target writes, still creates reports")
     args = parser.parse_args()

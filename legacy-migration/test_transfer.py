@@ -1,4 +1,5 @@
 import io
+import hashlib
 import os
 from pathlib import Path
 import tempfile
@@ -88,6 +89,29 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(len(errors), len(bad))
         self.assertEqual(len(conflicts), 1)
         self.assertEqual(objects.index([ref("x"), ref("x", bucket="docs")])[1]["unique"], 2)
+
+    def test_ingress_path(self):
+        self.assertEqual(objects.public_path("images", "a/%2F +?#я"), "/images/a/%252F%20%2B%3F%23%D1%8F")
+
+    @patch.dict(os.environ, {"MEDIA_PUBLIC_URL":"https://media.test", "INGRESS_CA":"ca.pem",
+                             "IMAGE_BUCKET":"images", "VIDEO_BUCKET":"videos", "PUBLIC_DOCUMENTS":"no"})
+    @patch("objects.ssl.create_default_context")
+    @patch("objects.http.client.HTTPSConnection")
+    def test_ingress_range_and_private_docs(self, connection, ssl):
+        class Reply(io.BytesIO):
+            def __init__(self, data, status=200):
+                super().__init__(data)
+                self.status = status
+            def getheader(self, header):
+                return {"Content-Length":"3", "Content-Range":"bytes 0-0/3"}[header]
+        verified = [("videos","v.mp4",3,hashlib.sha256(b"123").hexdigest()), ("documents","private.pdf",1,"")]
+        client = connection.return_value
+        client.getresponse.side_effect = [Reply(b""),Reply(b"123"),Reply(b"1",206)]
+        self.assertEqual(objects.check_public({"verified": verified}), 1)
+        self.assertEqual(client.request.call_count, 3)
+        client.getresponse.side_effect = [Reply(b""),Reply(b"123"),Reply(b"1",200)]
+        with self.assertRaises(db.CheckFailed):
+            objects.check_public({"verified": verified})
 
     @patch.dict(os.environ, {"SOURCE_S3_URL": "https://SOURCE", "TARGET_S3_URL": "http://host"})
     def test_endpoint_rules(self):

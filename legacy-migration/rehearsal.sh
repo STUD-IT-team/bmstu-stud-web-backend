@@ -2,17 +2,18 @@
 # Disposable isolated PostgreSQL clusters. No host ports, source secrets or external network.
 set -eu
 cd "$(dirname "$0")"
-tag="stud-transfer-$(openssl rand -hex 5)"
+image="stud-rewrite-transfer:local"
+docker build -q -t "$image" .
+random_hex() { docker run --rm --network none --entrypoint openssl "$image" rand -hex "$1"; }
+tag="stud-transfer-$(random_hex 5)"
 src="$tag-source"
 dst="$tag-target"
 client="$tag-client"
-image="stud-rewrite-transfer:local"
-password=$(openssl rand -hex 24)
+password=$(random_hex 24)
 cleanup() {
   docker rm -fv "$client" "$src" "$dst" >/dev/null 2>&1 || true
   docker network rm "$tag" >/dev/null 2>&1 || true
 }
-docker build -q -t "$image" .
 docker network create --internal "$tag" >/dev/null
 trap cleanup EXIT
 trap 'exit 1' INT TERM
@@ -39,10 +40,11 @@ CREATE USER fixture PASSWORD '$password';
 CREATE DATABASE fixture OWNER fixture;
 SQL
 done
-{
-  for file in ../migrations/00[1-7]_*.sql; do sed '/-- +goose Down/,$d' "$file"; echo; done
-  cat fixture.sql
-} | docker exec -i "$src" psql -Xq -v ON_ERROR_STOP=1 -U fixture -d fixture
+docker run --rm -i --network none --entrypoint sh -v "$PWD/../migrations:/schema:ro" \
+  -v "$PWD/fixture.sql:/fixture.sql:ro" "$image" -eu <<'SQL' | docker exec -i "$src" psql -Xq -v ON_ERROR_STOP=1 -U fixture -d fixture
+for file in /schema/00[1-7]_*.sql; do sed '/-- +goose Down/,$d' "$file"; echo; done
+cat /fixture.sql
+SQL
 docker run -d --name "$client" --network "$tag" --entrypoint sleep "$image" infinity >/dev/null
 for side in source target; do
   docker exec "$tag-$side" cat /tmp/pg.crt | docker exec -i "$client" sh -c "cat >/tmp/$side.crt"

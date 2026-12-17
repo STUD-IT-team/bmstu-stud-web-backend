@@ -1,9 +1,11 @@
 """Copy only database-referenced S3 objects. No delete, overwrite or ACL operations."""
 from collections import Counter
 import hashlib
+import http.client
 from pathlib import Path
+import ssl
 import tempfile
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from db import CheckFailed, env, private, require, write_json
 
@@ -130,3 +132,51 @@ def reconcile(rows, buckets, source, target, report, *, copy=False):
 def passed(stats):
     return not any(stats[k] for k in ("invalid", "conflicts", "target_extra", "missing_source",
                                       "missing_target", "mismatches")) and stats["unique"] == stats["verified"]
+
+
+def public_path(bucket, key):
+    return "/" + quote(bucket, safe="") + "/" + quote(key, safe="/")
+
+
+def check_public(report):
+    """Verify public bytes through the actual ingress. No redirects, no cookies or credentials."""
+    origin = urlsplit(env("MEDIA_PUBLIC_URL"))
+    require(origin.scheme == "https" and origin.hostname and origin.username is None
+            and origin.path in ("", "/") and not origin.fragment and not origin.query, "invalid media URL")
+    context = ssl.create_default_context(cafile=env("INGRESS_CA"))
+    allowed = {env("IMAGE_BUCKET"), env("VIDEO_BUCKET")}
+    if env("PUBLIC_DOCUMENTS") == "yes":
+        allowed.add(env("DOCUMENT_BUCKET"))
+    else:
+        require(env("PUBLIC_DOCUMENTS") == "no", "set PUBLIC_DOCUMENTS=yes or no")
+    verified = 0
+    for bucket, key, size, checksum in report["verified"]:
+        if bucket not in allowed:
+            continue
+        path = public_path(bucket, key)
+        client = http.client.HTTPSConnection(origin.hostname, origin.port or 443, context=context, timeout=60)
+        try:
+            client.request("HEAD", path)
+            response = client.getresponse()
+            require(response.status == 200 and response.getheader("Content-Length") == str(size),
+                    "public HEAD failed")
+            response.read()
+            client.request("GET", path)
+            response = client.getresponse()
+            require(response.status == 200, "public GET failed")
+            sha = hashlib.sha256()
+            first = None
+            for block in iter(lambda: response.read(1024 * 1024), b""):
+                if first is None:
+                    first = block[:1]
+                sha.update(block)
+            require(sha.hexdigest() == checksum, "public bytes mismatch")
+            if size and bucket == env("VIDEO_BUCKET"):
+                client.request("GET", path, headers={"Range": "bytes=0-0"})
+                response = client.getresponse()
+                require(response.status == 206 and response.getheader("Content-Range") == f"bytes 0-0/{size}"
+                        and response.read(2) == first, "public Range failed")
+            verified += 1
+        finally:
+            client.close()
+    return verified

@@ -25,6 +25,9 @@ TARGET_S3_CA=/run/keys/target-ca.pem
 TARGET_S3_REGION=us-east-1
 TARGET_S3_ACCESS_KEY_FILE=/run/keys/target-access
 TARGET_S3_SECRET_KEY_FILE=/run/keys/target-secret
+MEDIA_PUBLIC_URL=https://media.example.test
+INGRESS_CA=/run/keys/ingress-ca.pem
+PUBLIC_DOCUMENTS=no
 
 # One destination at a time. In the S3 window replace this with https://new-s3.example.test:8333
 ALLOWED_TARGET=new-db.example.test:5432/stud
