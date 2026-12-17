@@ -1,0 +1,52 @@
+[access]
+ui = false
+
+[grpc]
+ca = "/run/ca/ca-bundle.pem"
+verify_server_host = true
+allowed_server_commonNames = "master,volume,filer,s3"
+
+[grpc.client]
+cert = "/run/tls/current/tls.crt"
+key = "/run/tls/current/tls.key"
+
+[grpc.master]
+allowed_commonNames = "master,volume,filer,s3"
+cert = "/run/tls/current/tls.crt"
+key = "/run/tls/current/tls.key"
+
+[grpc.volume]
+allowed_commonNames = "master,volume,filer,s3"
+cert = "/run/tls/current/tls.crt"
+key = "/run/tls/current/tls.key"
+
+[grpc.filer]
+allowed_commonNames = "master,volume,filer,s3"
+cert = "/run/tls/current/tls.crt"
+key = "/run/tls/current/tls.key"
+
+[grpc.s3]
+allowed_commonNames = "master,volume,filer,s3"
+cert = "/run/tls/current/tls.crt"
+key = "/run/tls/current/tls.key"
+
+[https.client]
+enabled = true
+ca = "/run/ca/ca-bundle.pem"
+cert = "/run/tls/current/tls.crt"
+key = "/run/tls/current/tls.key"
+
+[https.master]
+ca = "/run/ca/ca-bundle.pem"
+cert = "/run/tls/current/tls.crt"
+key = "/run/tls/current/tls.key"
+
+[https.volume]
+ca = "/run/ca/ca-bundle.pem"
+cert = "/run/tls/current/tls.crt"
+key = "/run/tls/current/tls.key"
+
+[https.filer]
+ca = "/run/ca/ca-bundle.pem"
+cert = "/run/tls/current/tls.crt"
+key = "/run/tls/current/tls.key"

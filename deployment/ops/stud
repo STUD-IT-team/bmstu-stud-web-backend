@@ -1,0 +1,27 @@
+#!/bin/sh
+# One env file, no accidental overrides inherited from a login/CI shell.
+set -eu
+cd "$(dirname "$0")/.."
+test -f .env || { echo "Create deployment/.env from .env.example first" >&2; exit 2; }
+for name in $(sed -n 's/^\([A-Za-z_][A-Za-z_0-9]*\)=.*/\1/p' .env .env.example) COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES; do
+  if printenv "$name" >/dev/null; then
+    echo "Unset exported $name. Use deployment/.env instead." >&2
+    exit 2
+  fi
+done
+compose() { docker compose --project-directory . --env-file .env "$@"; }
+infra() { compose -f infrastructure/docker-compose.yaml "$@"; }
+app() { compose -f docker-compose.yaml "$@"; }
+command=${1:-help}
+shift || true
+case "$command" in
+  app) app "$@" ;;
+  infra) infra "$@" ;;
+  check)
+    app --profile ops config -q
+    infra --profile ops config -q
+    infra run --rm -T configure check ;;
+  local-init|local-renew|secrets|render|cert-check)
+    infra run --rm -T configure "$command" "$@" ;;
+  *) echo "Use check | local-init | local-renew | secrets | render | cert-check | infra <compose args> | app <compose args>" >&2; exit 2 ;;
+esac

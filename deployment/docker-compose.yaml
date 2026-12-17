@@ -1,0 +1,140 @@
+name: ${STACK:?}-app
+
+x-sandbox: &sandbox
+  user: "10001:10001"
+  group_add: ["999"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+
+x-go-args: &go-args
+  GO_IMAGE: "${GO_IMAGE:?}"
+  RUNTIME_IMAGE: "${RUNTIME_IMAGE:?}"
+
+x-api-env: &api-env
+  BASE_PATH: "${BASE_PATH:?}"
+  PORT: "5000"
+  FRONTEND_PUBLIC_URL: "${FRONTEND_PUBLIC_URL:?}"
+  BACKEND_TLS_SERVER_NAME: "${BACKEND_TLS_SERVER_NAME:?}"
+  DB_HOST: "${DB_HOST:?}"
+  DB_PORT: "${DB_PORT:?}"
+  DB_NAME: "${DB_NAME:?}"
+  DB_APP_USER: "${DB_APP_USER:?}"
+  DB_PASSWORD_FILE: /run/secrets/db-app-password
+  IMAGE_BUCKET: "${IMAGE_BUCKET:?}"
+  VIDEO_BUCKET: "${VIDEO_BUCKET:?}"
+  DOCUMENT_BUCKET: "${DOCUMENT_BUCKET:?}"
+  S3_ENDPOINT: "${S3_ENDPOINT:?}"
+  S3_ACCESS_KEY_FILE: /run/secrets/s3-app-access-key
+  S3_SECRET_KEY_FILE: /run/secrets/s3-app-secret-key
+  CA_BUNDLE_FILE: /run/ca/ca-bundle.pem
+  TLS_CERT_FILE: /run/tls/current/tls.crt
+  TLS_KEY_FILE: /run/tls/current/tls.key
+
+x-api: &api
+  <<: *sandbox
+  image: "${BACKEND_IMAGE:?}:${BACKEND_TAG:?}"
+  volumes:
+    - ${RUNTIME_DIR:?}/backend:/run/tls:ro
+    - ${RUNTIME_DIR:?}/ca:/run/ca:ro
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777
+
+services:
+  stud-web-server:
+    <<: *sandbox
+    restart: unless-stopped
+    image: "${FRONTEND_IMAGE:?}:${FRONTEND_TAG:?}"
+    build:
+      context: "${FRONTEND_CONTEXT:?}"
+      dockerfile: deployment/Dockerfile
+      target: runtime
+      args:
+        NODE_IMAGE: "${NODE_IMAGE:?}"
+        SWS_IMAGE: "${SWS_IMAGE:?}"
+        VITE_API_URL: "${API_PUBLIC_URL:?}"
+        VITE_MEDIA_URL: "${MEDIA_PUBLIC_URL:?}"
+        VITE_DOCUMENTS_URL: "${DOCUMENTS_PUBLIC_URL:-}"
+    environment:
+      SERVER_HTTP2_TLS_CERT: /run/tls/current/tls.crt
+      SERVER_HTTP2_TLS_KEY: /run/tls/current/tls.key
+    volumes:
+      - ${RUNTIME_DIR:?}/frontend:/run/tls:ro
+    networks:
+      edge:
+        aliases: ["${FRONTEND_TLS_SERVER_NAME:?}"]
+
+  stud-backend:
+    <<: *api
+    restart: unless-stopped
+    build:
+      context: "${BACKEND_CONTEXT:?}"
+      dockerfile: cmd/app/Dockerfile
+      target: runtime
+      args: *go-args
+    environment: *api-env
+    secrets: [db-app-password, s3-app-access-key, s3-app-secret-key]
+    networks:
+      edge:
+        aliases: ["${BACKEND_TLS_SERVER_NAME:?}"]
+      db:
+      storage:
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/app", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  bootstrap:
+    <<: *api
+    profiles: [ops]
+    command: ["bootstrap"]
+    environment:
+      <<: *api-env
+      BOOTSTRAP_LOGIN: "${BOOTSTRAP_LOGIN:?}"
+      BOOTSTRAP_PASSWORD_FILE: /run/secrets/admin-password
+    secrets: [db-app-password, s3-app-access-key, s3-app-secret-key, admin-password]
+    networks: [db, storage]
+
+  migrate:
+    <<: *sandbox
+    profiles: [ops]
+    image: "${BACKEND_IMAGE:?}-migrate:${BACKEND_TAG:?}"
+    build:
+      context: "${BACKEND_CONTEXT:?}"
+      dockerfile: cmd/app/Dockerfile
+      target: migrator
+      args: *go-args
+    environment:
+      PGHOST: "${DB_HOST:?}"
+      PGPORT: "${DB_PORT:?}"
+      PGDATABASE: "${DB_NAME:?}"
+      PGUSER: "${DB_OWNER:?}"
+      PGSSLROOTCERT: /run/ca/ca-bundle.pem
+    volumes:
+      - ${RUNTIME_DIR:?}/ca:/run/ca:ro
+    secrets: [db-owner-password]
+    networks: [db]
+
+secrets:
+  db-owner-password:
+    file: ${PRIVATE_DIR:?}/db-owner-password
+  db-app-password:
+    file: ${PRIVATE_DIR:?}/db-app-password
+  s3-app-access-key:
+    file: ${PRIVATE_DIR:?}/s3-app-access-key
+  s3-app-secret-key:
+    file: ${PRIVATE_DIR:?}/s3-app-secret-key
+  admin-password:
+    file: ${PRIVATE_DIR:?}/admin-password
+
+networks:
+  edge:
+    external: true
+    name: "${TRAEFIK_NETWORK:?}"
+  db:
+    external: true
+    name: "${POSTGRES_NETWORK:?}"
+  storage:
+    external: true
+    name: "${S3_NETWORK:?}"

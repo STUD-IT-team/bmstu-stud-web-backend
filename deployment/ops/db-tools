@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+PGPASSWORD=$(cat /run/secrets/db-owner-password)
+export PGPASSWORD PGUSER="$DB_OWNER"
+case "${1:-}" in
+  grants)
+    psql -X -v ON_ERROR_STOP=1 <<'SQL'
+\getenv app DB_APP_USER
+BEGIN;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO :"app";
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO :"app";
+REVOKE ALL ON TABLE public.goose_db_version FROM :"app";
+REVOKE ALL ON SEQUENCE public.goose_db_version_id_seq FROM :"app";
+COMMIT;
+SQL
+    ;;
+  dump) exec pg_dump --format=custom --no-owner --no-acl "$PGDATABASE" ;;
+  restore-empty)
+    count=$(psql -X -At -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM pg_tables WHERE schemaname='public'")
+    [ "$count" = 0 ] || { echo "Refusing to overwrite existing schema" >&2; exit 1; }
+    pg_restore --exit-on-error --single-transaction --no-owner --no-acl -d "$PGDATABASE"
+    # A backup can contain tokens that have since been revoked. Keep the API offline.
+    psql -X -v ON_ERROR_STOP=1 <<'SQL'
+SELECT to_regclass('public.app_session') IS NOT NULL AS has_sessions \gset
+\if :has_sessions
+DELETE FROM public.app_session;
+\endif
+SQL
+    ;;
+  file-audit)
+    exec psql -X -v ON_ERROR_STOP=1 -f /ops/file-audit.sql ;;
+  check)
+    psql -X -v ON_ERROR_STOP=1 -c 'SELECT current_user, ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid()' ;;
+  *) echo "Use grants, dump, restore-empty, file-audit, check" >&2; exit 2 ;;
+esac

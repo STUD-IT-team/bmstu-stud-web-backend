@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+[ "$#" = 1 ] || exit 2
+case "$1" in status|up|version) ;; *) echo "Use status, version or up" >&2; exit 2 ;; esac
+export GOOSE_DRIVER=postgres
+export GOOSE_DBSTRING="host=$PGHOST port=$PGPORT dbname=$PGDATABASE user=$PGUSER sslmode=verify-full sslrootcert=$PGSSLROOTCERT"
+PGPASSWORD=$(cat /run/secrets/db-owner-password)
+export PGPASSWORD
+exec goose -dir /migrations "$1"

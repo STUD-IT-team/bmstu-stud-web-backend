@@ -1,0 +1,35 @@
+#!/bin/sh
+# A coordinated snapshot requires an operator freeze, including all external writers.
+set -eu
+cd "$(dirname "$0")/.."
+umask 077
+action=${1:-}
+name=${2:-}
+case "$name" in ''|*[!a-zA-Z0-9_-]*) echo 'Supply an archive name [a-zA-Z0-9_-]' >&2; exit 2 ;; esac
+dir=backups/$name
+require_stopped() {
+  project=$1; shift
+  running=$(./ops/stud "$project" ps --status running -q "$@")
+  [ -z "$running" ] || { echo "Freeze writers and stop $* first" >&2; exit 1; }
+}
+require_stopped app
+require_stopped infra master volume filer s3
+checksum() {
+  ./ops/stud infra run --rm -T --workdir "/backups/$name" checksum "$@"
+}
+case "$action" in
+  dump)
+    mkdir -p backups
+    mkdir "$dir"
+    ./ops/stud infra run --rm -T db-tools dump > "$dir/database.dump"
+    ./ops/stud infra run --rm -T storage-dump > "$dir/seaweed.tar"
+    checksum database.dump seaweed.tar > "$dir/SHA256SUMS"
+    ;;
+  restore-empty)
+    checksum -c SHA256SUMS
+    ./ops/stud infra run --rm -T db-tools restore-empty < "$dir/database.dump"
+    ./ops/stud infra run --rm -T db-tools grants
+    ./ops/stud infra run --rm -T storage-restore < "$dir/seaweed.tar"
+    ;;
+  *) echo 'Use dump NAME or restore-empty NAME' >&2; exit 2 ;;
+esac

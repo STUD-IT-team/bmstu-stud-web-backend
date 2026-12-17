@@ -1,0 +1,26 @@
+#!/bin/sh
+# Explicit first-install operation. A second run aborts rather than rotating credentials.
+set -eu
+export PGUSER=postgres
+PGPASSWORD=$(cat /run/secrets/postgres-password)
+APP_PASSWORD=$(cat /run/secrets/db-app-password)
+OWNER_PASSWORD=$(cat /run/secrets/db-owner-password)
+export PGPASSWORD APP_PASSWORD OWNER_PASSWORD
+psql -X -v ON_ERROR_STOP=1 <<'SQL'
+\getenv app DB_APP_USER
+\getenv owner DB_OWNER
+\getenv db PGDATABASE
+\getenv app_secret APP_PASSWORD
+\getenv owner_secret OWNER_PASSWORD
+BEGIN;
+SET LOCAL log_statement = 'none';
+SET LOCAL log_min_error_statement = 'panic';
+CREATE ROLE :"owner" LOGIN PASSWORD :'owner_secret';
+CREATE ROLE :"app" LOGIN PASSWORD :'app_secret';
+REVOKE ALL ON DATABASE :"db" FROM PUBLIC;
+GRANT CONNECT ON DATABASE :"db" TO :"owner", :"app";
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+ALTER SCHEMA public OWNER TO :"owner";
+GRANT USAGE ON SCHEMA public TO :"app";
+COMMIT;
+SQL

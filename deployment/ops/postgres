@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+# Some host mounts do not preserve uid/mode. Materialize the key as postgres on tmpfs.
+install -m 0600 /run/tls/current/tls.key /var/run/postgresql/tls.key
+exec /usr/local/bin/docker-entrypoint.sh "$@"

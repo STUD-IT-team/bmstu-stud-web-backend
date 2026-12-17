@@ -1,0 +1,316 @@
+name: ${STACK:?}-infra
+
+x-safe: &safe
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  group_add: ["999"]
+
+x-weed: &weed
+  <<: *safe
+  image: "${SEAWEED_IMAGE:?}"
+  user: "1000:1000"
+  entrypoint: ["/usr/bin/weed"]
+  restart: unless-stopped
+  tmpfs: ["/tmp:mode=1777,noexec,nosuid,nodev,size=64m"]
+
+x-db-env: &db-env
+  PGHOST: "${DB_HOST:?}"
+  PGPORT: "${DB_PORT:?}"
+  PGDATABASE: "${DB_NAME:?}"
+  PGSSLMODE: verify-full
+  PGSSLROOTCERT: /run/ca/ca-bundle.pem
+  DB_OWNER: "${DB_OWNER:?}"
+  DB_APP_USER: "${DB_APP_USER:?}"
+
+x-tls-test: &tls-test
+  <<: *safe
+  profiles: [ops]
+  image: "${TOOLS_IMAGE:?}"
+  user: "10001:10001"
+  environment:
+    SITE_DOMAIN: "${SITE_DOMAIN:?}"
+    PGHOST: "${DB_HOST:?}"
+    PGUSER: "${DB_APP_USER:?}"
+    PGDATABASE: "${DB_NAME:?}"
+    S3: "${S3_TLS_SERVER_NAME:?}"
+    BACKEND: "${BACKEND_TLS_SERVER_NAME:?}"
+    FRONTEND: "${FRONTEND_TLS_SERVER_NAME:?}"
+  entrypoint: ["python", "-B", "/ops/tls-proof.py"]
+  volumes:
+    - ./ops:/ops:ro
+    - ${RUNTIME_DIR:?}/ca:/run/ca:ro
+
+services:
+  traefik:
+    <<: *safe
+    image: "${TRAEFIK_IMAGE:?}"
+    user: "10001:10001"
+    restart: unless-stopped
+    command:
+      - --entrypoints.websecure.address=:8443
+      - --providers.file.directory=/etc/routes
+      - --providers.file.watch=true
+      - --global.checknewversion=false
+      - --global.sendanonymoususage=false
+    ports:
+      - "${HTTPS_BIND:?}:8443"
+    volumes:
+      - ${RUNTIME_DIR:?}/routes:/etc/routes:ro
+      - ${RUNTIME_DIR:?}/ca:/run/ca:ro
+      - ${RUNTIME_DIR:?}/ingress:/run/tls:ro
+    networks: [edge, storage]
+
+  postgres:
+    <<: *safe
+    image: "${POSTGRES_IMAGE:?}"
+    user: "999:999"
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/ops/postgres"]
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/stud/postgres.conf
+    environment:
+      POSTGRES_DB: "${DB_NAME:?}"
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=peer"
+    secrets: [postgres-password]
+    volumes:
+      - database:/var/lib/postgresql
+      - ./ops/postgres:/ops/postgres:ro
+      - ${RUNTIME_DIR:?}/postgres:/run/tls:ro
+      - ./templates/postgres.conf:/etc/stud/postgres.conf:ro
+      - ${RUNTIME_DIR:?}/pg_hba.conf:/etc/stud/pg_hba.conf:ro
+    tmpfs:
+      - /var/run/postgresql:uid=999,gid=999,mode=0775
+      - /tmp:mode=1777,noexec,nosuid,nodev,size=128m
+    networks:
+      db:
+        aliases: ["${POSTGRES_TLS_SERVER_NAME:?}"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  master:
+    <<: *weed
+    command: [master, -ip=master.stud.internal, -ip.bind=0.0.0.0, -mdir=/data, -telemetry=false, -volumeSizeLimitMB=1024]
+    volumes:
+      - master:/data
+      - ${RUNTIME_DIR:?}/master:/run/tls:ro
+      - ${RUNTIME_DIR:?}/ca:/run/ca:ro
+      - ./templates/seaweedfs/security.toml:/etc/seaweedfs/security.toml:ro
+    networks:
+      core:
+        aliases: [master.stud.internal]
+
+  volume:
+    <<: *weed
+    command: [volume, -ip=volume.stud.internal, -ip.bind=0.0.0.0, -master=master.stud.internal:9333, -dir=/data, -max=0]
+    depends_on: [master]
+    volumes:
+      - volume:/data
+      - ${RUNTIME_DIR:?}/volume:/run/tls:ro
+      - ${RUNTIME_DIR:?}/ca:/run/ca:ro
+      - ./templates/seaweedfs/security.toml:/etc/seaweedfs/security.toml:ro
+    networks:
+      core:
+        aliases: [volume.stud.internal]
+
+  filer:
+    <<: *weed
+    command: [filer, -ip=filer.stud.internal, -ip.bind=0.0.0.0, -master=master.stud.internal:9333, -disableDirListing, -exposeDirectoryData=false, -iam=false]
+    depends_on: [master, volume]
+    volumes:
+      - filer:/data
+      - ${RUNTIME_DIR:?}/filer:/run/tls:ro
+      - ${RUNTIME_DIR:?}/ca:/run/ca:ro
+      - ./templates/seaweedfs/security.toml:/etc/seaweedfs/security.toml:ro
+      - ./templates/seaweedfs/filer.toml:/etc/seaweedfs/filer.toml:ro
+    networks:
+      core:
+        aliases: [filer.stud.internal]
+
+  s3:
+    <<: *weed
+    depends_on: [filer]
+    command:
+      - s3
+      - -ip.bind=0.0.0.0
+      - -filer=filer.stud.internal:8888
+      - -port=8333
+      - -port.https=0
+      - -port.iceberg=0
+      - -port.lance=0
+      - -cert.file=/run/tls/current/tls.crt
+      - -key.file=/run/tls/current/tls.key
+      - -config=/run/secrets/s3.json
+      - -iam=false
+      - -autoCreateBucket=false
+      - -allowedOrigins=${FRONTEND_PUBLIC_URL:?}
+    secrets: [s3.json]
+    volumes:
+      - ${RUNTIME_DIR:?}/s3:/run/tls:ro
+      - ${RUNTIME_DIR:?}/ca:/run/ca:ro
+      - ./templates/seaweedfs/security.toml:/etc/seaweedfs/security.toml:ro
+    tmpfs: ["/tmp:mode=1777,noexec,nosuid,nodev,size=64m", "/data:uid=1000,gid=1000,mode=0700"]
+    networks:
+      core:
+      storage:
+        aliases: ["${S3_TLS_SERVER_NAME:?}"]
+
+  db-init:
+    <<: *safe
+    profiles: [ops]
+    image: "${POSTGRES_IMAGE:?}"
+    user: "999:999"
+    environment: *db-env
+    entrypoint: ["/bin/sh", "/ops/db-init"]
+    networks: [db]
+    volumes:
+      - ./ops:/ops:ro
+      - ${RUNTIME_DIR:?}/ca:/run/ca:ro
+    secrets: [postgres-password, db-app-password, db-owner-password]
+
+  db-tools:
+    <<: *safe
+    profiles: [ops]
+    image: "${POSTGRES_IMAGE:?}"
+    user: "999:999"
+    environment: *db-env
+    entrypoint: ["/bin/sh", "/ops/db-tools"]
+    networks: [db]
+    volumes:
+      - ./ops:/ops:ro
+      - ${RUNTIME_DIR:?}/ca:/run/ca:ro
+    secrets: [db-owner-password]
+
+  s3-tools:
+    <<: *safe
+    profiles: [ops]
+    image: "${TOOLS_IMAGE:?}"
+    user: "10001:10001"
+    environment:
+      S3_ENDPOINT: "${S3_ENDPOINT:?}"
+      FRONTEND_HOST: "${FRONTEND_HOST:?}"
+      MEDIA_HOST: "${MEDIA_HOST:?}"
+      IMAGE_BUCKET: "${IMAGE_BUCKET:?}"
+      VIDEO_BUCKET: "${VIDEO_BUCKET:?}"
+      DOCUMENT_BUCKET: "${DOCUMENT_BUCKET:?}"
+      DOCUMENTS_PUBLIC_URL: "${DOCUMENTS_PUBLIC_URL:-}"
+    entrypoint: ["python", "-B", "/ops/storage.py"]
+    networks: [storage]
+    volumes:
+      - ./ops:/ops:ro
+      - ${RUNTIME_DIR:?}/ca:/run/ca:ro
+    secrets: [s3.json]
+
+  smoke:
+    <<: *safe
+    profiles: [ops]
+    image: "${TOOLS_IMAGE:?}"
+    user: "10001:10001"
+    environment:
+      FRONTEND_HOST: "${FRONTEND_HOST:?}"
+      FRONTEND_PUBLIC_URL: "${FRONTEND_PUBLIC_URL:?}"
+      API_HOST: "${API_HOST:?}"
+    entrypoint: ["python", "-B", "/ops/probe.py"]
+    networks: [edge]
+    volumes:
+      - ./ops:/ops:ro
+      - ${RUNTIME_DIR:?}/ca:/run/ca:ro
+
+  tls-edge:
+    <<: *tls-test
+    command: [edge]
+    networks: [edge]
+  tls-storage:
+    <<: *tls-test
+    command: [storage]
+    networks: [storage]
+  tls-db:
+    <<: *tls-test
+    command: [db]
+    networks: [db]
+  tls-core:
+    <<: *tls-test
+    command: [core]
+    networks: [core]
+
+  checksum:
+    profiles: [ops]
+    image: "${TOOLS_IMAGE:?}"
+    network_mode: none
+    entrypoint: ["sha256sum"]
+    volumes:
+      - ./backups:/backups:ro
+
+  storage-dump:
+    <<: *safe
+    profiles: [ops]
+    image: "${TOOLS_IMAGE:?}"
+    user: "1000:1000"
+    network_mode: none
+    entrypoint: ["python", "-B", "/ops/snapshot.py", "dump"]
+    volumes:
+      - ./ops:/ops:ro
+      - master:/snapshot/master:ro
+      - volume:/snapshot/volume:ro
+      - filer:/snapshot/filer:ro
+
+  storage-restore:
+    profiles: [ops]
+    image: "${TOOLS_IMAGE:?}"
+    network_mode: none
+    entrypoint: ["python", "-B", "/ops/snapshot.py", "restore-empty"]
+    volumes:
+      - ./ops:/ops:ro
+      - master:/snapshot/master
+      - volume:/snapshot/volume
+      - filer:/snapshot/filer
+
+  configure:
+    profiles: [ops]
+    image: "${TOOLS_IMAGE:?}"
+    network_mode: none
+    entrypoint: ["python", "-B", "/ops/config.py"]
+    env_file: ./.env
+    volumes:
+      - ./ops:/ops:ro
+      - ${RUNTIME_DIR:?}:/runtime
+      - ${PRIVATE_DIR:?}:/private
+
+networks:
+  edge:
+    name: "${TRAEFIK_NETWORK:?}"
+  db:
+    name: "${POSTGRES_NETWORK:?}"
+    internal: true
+  storage:
+    name: "${S3_NETWORK:?}"
+    internal: true
+  core:
+    name: "${S3_CORE_NETWORK:?}"
+    internal: true
+
+volumes:
+  database:
+    name: "${STACK:?}-postgres-data"
+  master:
+    name: "${STACK:?}-seaweed-master"
+  filer:
+    name: "${STACK:?}-seaweed-filer"
+  volume:
+    name: "${STACK:?}-seaweed-volume"
+
+secrets:
+  postgres-password:
+    file: ${PRIVATE_DIR:?}/postgres-password
+  db-owner-password:
+    file: ${PRIVATE_DIR:?}/db-owner-password
+  db-app-password:
+    file: ${PRIVATE_DIR:?}/db-app-password
+  s3.json:
+    file: ${PRIVATE_DIR:?}/s3.json
